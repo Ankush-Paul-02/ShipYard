@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: shipyard-postgres
+    environment:
+      POSTGRES_DB: shipyard_db
+      POSTGRES_USER: ankushpaul
+      POSTGRES_PASSWORD: root
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - shipyard-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shipyard -d shipyard_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: shipyard-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - shipyard-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  traefik:
+    image: traefik:v3.6
+    container_name: shipyard-traefik
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=shipyard-net"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"       # User deployed apps accessible at http://<subdomain>.localhost
+      - "8088:8080"   # Traefik Dashboard at http://localhost:8088
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - shipyard-net
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  shipyard-net:
+    name: shipyard-net
+    driver: bridge

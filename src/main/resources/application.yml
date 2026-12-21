@@ -1,0 +1,31 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: shipyard
+  threads:
+    virtual:
+      enabled: true # Java 21 Virtual Threads
+  datasource:
+    url: jdbc:postgresql://localhost:5432/shipyard_db
+    username: ankushpaul
+    password: root
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+shipyard:
+  docker:
+    host: unix:///var/run/docker.sock
+    network: shipyard-net
+    workspace-dir: ${java.io.tmpdir}/shipyard-builds
+    base-domain: localhost

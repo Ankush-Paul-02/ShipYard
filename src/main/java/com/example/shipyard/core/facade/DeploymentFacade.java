@@ -1,0 +1,120 @@
+package com.example.shipyard.core.facade;
+
+import com.example.shipyard.core.port.ContainerRuntime;
+import com.example.shipyard.core.port.GitCloner;
+import com.example.shipyard.core.port.LogPublisher;
+import com.example.shipyard.core.strategy.BuildStrategyFactory;
+import com.example.shipyard.domain.entity.Deployment;
+import com.example.shipyard.domain.entity.Project;
+import com.example.shipyard.domain.enums.DeploymentStatus;
+import com.example.shipyard.repository.DeploymentRepository;
+import com.example.shipyard.repository.ProjectRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.UUID;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class DeploymentFacade {
+
+    private final ProjectRepository projectRepository;
+    private final DeploymentRepository deploymentRepository;
+    private final GitCloner gitCloner;
+    private final BuildStrategyFactory buildStrategyFactory;
+    private final ContainerRuntime containerRuntime;
+    private final LogPublisher logPublisher;
+
+    @Value("${shipyard.docker.workspace-dir}")
+    private String workspaceDir;
+
+    @Value("${shipyard.docker.network:shipyard-net}")
+    private String dockerNetwork;
+
+    public void executeDeployment(UUID deploymentId) {
+        Deployment deployment = deploymentRepository.findByIdWithProject(deploymentId)
+                .orElseThrow(() -> new IllegalArgumentException("Deployment not found: " + deploymentId));
+        Project project = deployment.getProject();
+        Path buildDir = Path.of(workspaceDir, deploymentId.toString());
+
+        try {
+            // 1. Clone Repo
+            updateStatus(deployment, DeploymentStatus.CLONING);
+            logPublisher.publish(deploymentId, "[SHIPYARD] Cloning " + project.getRepoUrl());
+            Files.createDirectories(buildDir);
+            gitCloner.cloneRepository(project.getRepoUrl(), project.getBranch(), buildDir);
+
+            // 2. Prepare Dockerfile via Strategy Pattern
+            var strategy = buildStrategyFactory.getStrategy(project.getRuntimeType());
+            strategy.prepareBuildContext(buildDir, project.getContainerPort());
+
+            // 3. Build Docker Image
+            updateStatus(deployment, DeploymentStatus.BUILDING);
+            String imageTag = "shipyard/%s:%s".formatted(project.getSubdomain(), deploymentId.toString().substring(0, 8));
+            deployment.setImageTag(imageTag);
+            deploymentRepository.save(deployment);
+
+            containerRuntime.buildImage(buildDir, imageTag, deploymentId);
+
+            // 4. Deploy & Zero-Downtime Container Swap
+            updateStatus(deployment, DeploymentStatus.DEPLOYING);
+            String oldContainerId = project.getActiveContainerId();
+            String containerName = "shipyard-%s-%s".formatted(project.getSubdomain(), deploymentId.toString().substring(0, 8));
+
+            String newContainerId = containerRuntime.runContainer(
+                    imageTag,
+                    containerName,
+                    project.getSubdomain(),
+                    project.getContainerPort(),
+                    dockerNetwork
+            );
+
+            deployment.setContainerId(newContainerId);
+            project.setActiveContainerId(newContainerId);
+            projectRepository.save(project);
+
+            // 5. Mark Live & Clean up old container
+            updateStatus(deployment, DeploymentStatus.LIVE);
+            logPublisher.publish(deploymentId, "[SHIPYARD] Deployment LIVE at http://" + project.getSubdomain() + ".localhost");
+
+            if (oldContainerId != null && !oldContainerId.equals(newContainerId)) {
+                logPublisher.publish(deploymentId, "[SHIPYARD] Stopping previous container: " + oldContainerId);
+                containerRuntime.stopAndRemoveContainer(oldContainerId);
+            }
+        } catch (Exception e) {
+            log.error("Deployment {} failed", deploymentId, e);
+            logPublisher.publish(deploymentId, "[SHIPYARD] FAILED: " + e.getMessage());
+            deployment.fail(e.getMessage());
+            deploymentRepository.save(deployment);
+        } finally {
+            cleanupDirectory(buildDir);
+        }
+    }
+
+    private void updateStatus(Deployment deployment, DeploymentStatus status) {
+        deployment.transitionTo(status);
+        deploymentRepository.save(deployment);
+    }
+
+    private void cleanupDirectory(Path dir) {
+        if (!Files.exists(dir)) return;
+        try (var stream = Files.walk(dir)) {
+            stream.sorted(Comparator.reverseOrder())
+                    .forEach(path -> {
+                        try {
+                            Files.deleteIfExists(path);
+                        } catch (IOException ignored) {
+                        }
+                    });
+        } catch (IOException e) {
+            log.warn("Failed to clean up temp directory {}: {}", dir, e.getMessage());
+        }
+    }
+}
