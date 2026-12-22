@@ -1,5 +1,6 @@
 package com.example.shipyard.core.facade;
 
+import com.example.shipyard.core.health.HttpHealthChecker;
 import com.example.shipyard.core.port.ContainerRuntime;
 import com.example.shipyard.core.port.GitCloner;
 import com.example.shipyard.core.port.LogPublisher;
@@ -31,6 +32,7 @@ public class DeploymentFacade {
     private final BuildStrategyFactory buildStrategyFactory;
     private final ContainerRuntime containerRuntime;
     private final LogPublisher logPublisher;
+    private final HttpHealthChecker healthChecker;
 
     @Value("${shipyard.docker.workspace-dir}")
     private String workspaceDir;
@@ -63,7 +65,7 @@ public class DeploymentFacade {
 
             containerRuntime.buildImage(buildDir, imageTag, deploymentId);
 
-            // 4. Deploy & Zero-Downtime Container Swap
+            // 4. Deploy & Verify Health Before Swapping
             updateStatus(deployment, DeploymentStatus.DEPLOYING);
             String oldContainerId = project.getActiveContainerId();
             String containerName = "shipyard-%s-%s".formatted(project.getSubdomain(), deploymentId.toString().substring(0, 8));
@@ -75,12 +77,24 @@ public class DeploymentFacade {
                     project.getContainerPort(),
                     dockerNetwork
             );
-
             deployment.setContainerId(newContainerId);
+            deploymentRepository.save(deployment);
+
+            // Wait for Traefik + new container to respond with 2xx/3xx
+            boolean healthy = healthChecker.waitUntilHealthy(deploymentId, project.getSubdomain(), "/");
+            if (!healthy) {
+                logPublisher.publish(deploymentId, "[SHIPYARD] Health check failed! Rolling back new container: " + newContainerId);
+                containerRuntime.stopAndRemoveContainer(newContainerId);
+                if (oldContainerId != null) {
+                    logPublisher.publish(deploymentId, "[SHIPYARD] Previous container kept LIVE: " + oldContainerId);
+                }
+                throw new IllegalStateException("Health check failed for " + project.getSubdomain() + ".localhost");
+            }
+
+            // 5. Commit Swap, Mark Live & Clean up old container
             project.setActiveContainerId(newContainerId);
             projectRepository.save(project);
 
-            // 5. Mark Live & Clean up old container
             updateStatus(deployment, DeploymentStatus.LIVE);
             logPublisher.publish(deploymentId, "[SHIPYARD] Deployment LIVE at http://" + project.getSubdomain() + ".localhost");
 
