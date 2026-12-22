@@ -88,11 +88,19 @@ public class DeploymentFacade {
                 logPublisher.publish(deploymentId, "[SHIPYARD] Stopping previous container: " + oldContainerId);
                 containerRuntime.stopAndRemoveContainer(oldContainerId);
             }
-        } catch (Exception e) {
-            log.error("Deployment {} failed", deploymentId, e);
-            logPublisher.publish(deploymentId, "[SHIPYARD] FAILED: " + e.getMessage());
-            deployment.fail(e.getMessage());
-            deploymentRepository.save(deployment);
+        } catch (Throwable t) {
+            String message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+            log.error("Deployment {} failed", deploymentId, t);
+
+            // Update DB state to FAILED safely
+            try {
+                markFailed(deploymentId, message);
+            } catch (Exception dbEx) {
+                log.error("Failed to persist FAILED status for deployment {}", deploymentId, dbEx);
+            }
+
+            // Notify live/replaying SSE clients
+            logPublisher.publish(deploymentId, "[SHIPYARD] Deployment FAILED: " + message);
         } finally {
             cleanupDirectory(buildDir);
         }
@@ -116,5 +124,15 @@ public class DeploymentFacade {
         } catch (IOException e) {
             log.warn("Failed to clean up temp directory {}: {}", dir, e.getMessage());
         }
+    }
+
+    private void markFailed(UUID deploymentId, String errorMessage) {
+        deploymentRepository.findById(deploymentId).ifPresent(d -> {
+            if (d.getStatus() != DeploymentStatus.LIVE && d.getStatus() != DeploymentStatus.FAILED) {
+                d.setErrorMessage(errorMessage);
+                d.transitionTo(DeploymentStatus.FAILED);
+                deploymentRepository.save(d);
+            }
+        });
     }
 }

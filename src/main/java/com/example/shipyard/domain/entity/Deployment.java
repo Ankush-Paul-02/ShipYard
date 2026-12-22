@@ -11,6 +11,7 @@ import java.util.UUID;
 @Entity
 @Table(name = "deployments")
 @Getter
+@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
