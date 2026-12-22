@@ -31,3 +31,5 @@ shipyard:
     base-domain: localhost
   security:
     encryption-key: ${SHIPYARD_ENCRYPTION_KEY:fxL5YXXYeim06kyfdnL3St4Xs/HHOANKUSIIAHdxbnQ=}
+  github:
+    webhook-secret: ${SHIPYARD_GITHUB_WEBHOOK_SECRET:d6162165224aee2adbf08af8c7c6fabe2c21b273}
