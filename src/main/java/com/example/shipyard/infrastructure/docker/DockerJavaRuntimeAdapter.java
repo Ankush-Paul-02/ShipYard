@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -63,7 +64,7 @@ public class DockerJavaRuntimeAdapter implements ContainerRuntime {
     }
 
     @Override
-    public String runContainer(String imageTag, String containerName, String subdomain, int containerPort, String network) {
+    public String runContainer(String imageTag, String containerName, String subdomain, int containerPort, String network, Map<String, String> decryptedEnv) {
         try {
             String hostRule = "Host(`%s.%s`)".formatted(subdomain, baseDomain);
             String routerKey = "shipyard-" + subdomain;
@@ -82,8 +83,15 @@ public class DockerJavaRuntimeAdapter implements ContainerRuntime {
                     .withNanoCPUs(NANO_CPUS_LIMIT)
                     .withRestartPolicy(com.github.dockerjava.api.model.RestartPolicy.onFailureRestart(3));
 
+            List<String> envList = (decryptedEnv == null || decryptedEnv.isEmpty())
+                    ? List.of()
+                    : decryptedEnv.entrySet().stream()
+                    .map(e -> e.getKey() + "=" + e.getValue())
+                    .toList();
+
             var container = dockerClient.createContainerCmd(imageTag)
                     .withName(containerName)
+                    .withEnv(envList)
                     .withExposedPorts(ExposedPort.tcp(containerPort))
                     .withHostConfig(hostConfig)
                     .withLabels(labels)

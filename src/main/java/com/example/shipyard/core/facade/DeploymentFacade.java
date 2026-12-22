@@ -8,7 +8,9 @@ import com.example.shipyard.core.strategy.BuildStrategyFactory;
 import com.example.shipyard.domain.entity.Deployment;
 import com.example.shipyard.domain.entity.Project;
 import com.example.shipyard.domain.enums.DeploymentStatus;
+import com.example.shipyard.infrastructure.security.AesGcmEncryptor;
 import com.example.shipyard.repository.DeploymentRepository;
+import com.example.shipyard.repository.ProjectEnvVarRepository;
 import com.example.shipyard.repository.ProjectRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +21,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -33,6 +37,8 @@ public class DeploymentFacade {
     private final ContainerRuntime containerRuntime;
     private final LogPublisher logPublisher;
     private final HttpHealthChecker healthChecker;
+    private final ProjectEnvVarRepository envVarRepository;
+    private final AesGcmEncryptor encryptor;
 
     @Value("${shipyard.docker.workspace-dir}")
     private String workspaceDir;
@@ -70,12 +76,21 @@ public class DeploymentFacade {
             String oldContainerId = project.getActiveContainerId();
             String containerName = "shipyard-%s-%s".formatted(project.getSubdomain(), deploymentId.toString().substring(0, 8));
 
+            Map<String, String> decryptedEnv = new LinkedHashMap<>();
+            envVarRepository.findByProjectId(project.getId())
+                    .forEach(ev -> decryptedEnv.put(ev.getEnvKey(), encryptor.decrypt(ev.getEncryptedValue())));
+
+            if (!decryptedEnv.isEmpty()) {
+                logPublisher.publish(deploymentId, "[SHIPYARD] Injecting " + decryptedEnv.size() + " encrypted environment variable(s)");
+            }
+
             String newContainerId = containerRuntime.runContainer(
                     imageTag,
                     containerName,
                     project.getSubdomain(),
                     project.getContainerPort(),
-                    dockerNetwork
+                    dockerNetwork,
+                    decryptedEnv
             );
             deployment.setContainerId(newContainerId);
             deploymentRepository.save(deployment);

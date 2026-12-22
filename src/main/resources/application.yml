@@ -29,3 +29,5 @@ shipyard:
     network: shipyard-net
     workspace-dir: ${java.io.tmpdir}/shipyard-builds
     base-domain: localhost
+  security:
+    encryption-key: ${SHIPYARD_ENCRYPTION_KEY:fxL5YXXYeim06kyfdnL3St4Xs/HHOANKUSIIAHdxbnQ=}
